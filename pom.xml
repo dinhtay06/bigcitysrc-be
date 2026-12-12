@@ -15,6 +15,12 @@
             <artifactId>payos-java</artifactId>
             <version>2.0.1</version>
         </dependency>
+        <!-- Đọc/ghi JSON. Cùng phiên bản SDK payOS đang dùng nên không tải thêm thư viện mới. -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>2.20.0</version>
+        </dependency>
     </dependencies>
     <build>
         <plugins>

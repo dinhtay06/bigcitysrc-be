@@ -1,10 +1,13 @@
 package vn.bigcity.auth;
 
 import vn.bigcity.RequestError;
+import vn.bigcity.storage.PropertiesStore;
+import vn.bigcity.validation.Forms;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -12,67 +15,292 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Tài khoản, phiên đăng nhập và quyền.
+ *
+ * <p>Mật khẩu giữ nguyên định dạng cũ {@code accounts/<tên>.txt} = {@code salt:hash} (PBKDF2-SHA256,
+ * 600.000 vòng) để tài khoản đã tạo tiếp tục đăng nhập được. Thông tin hồ sơ, quyền và trạng thái khóa
+ * nằm riêng trong {@code profiles/<tên>.properties}. Phiên được lưu dạng băm trong {@code sessions.properties}
+ * nên không mất khi khởi động lại Java.</p>
+ */
 public final class AccountService {
     public static final long SESSION_SECONDS = Duration.ofHours(8).toSeconds();
+    public static final String USERNAME = "[a-z0-9_]{3,24}";
     private final Path accounts;
-    private final List<String> admins;
+    private final PropertiesStore profiles;
+    private final Path sessionFile;
+    private final List<String> superAdmins;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final Map<String, Attempts> attempts = new HashMap<>();
+    private final Map<String, Attempts> failures = new HashMap<>();
 
     public record Login(String username, String token) {}
     private record Session(String username, long expiresAt) {}
     private record Attempts(int count, long expiresAt) {}
 
-    public AccountService(Path runtime) throws IOException {
-        this.accounts = Files.createDirectories(runtime.resolve("accounts"));
-        this.admins = List.of(System.getenv().getOrDefault("BIGCITY_ADMINS", "")
-                .toLowerCase(Locale.ROOT).split("\\s*,\\s*"));
+    /** Thông tin công khai của một tài khoản. */
+    public record Account(String username, Role role, boolean superAdmin, boolean locked, String lockReason,
+                          String displayName, String email, String discord, String gameId,
+                          String createdAt, String passwordChangedAt, boolean mustChangePassword,
+                          String notificationsSeenAt) {
+        public Map<String, Object> toMap() {
+            Map<String, Object> map = new java.util.LinkedHashMap<>();
+            map.put("username", username);
+            map.put("role", role.key());
+            map.put("admin", role == Role.ADMIN);
+            map.put("staff", role.atLeast(Role.SUPPORT));
+            // Khu giao diện mặc định: nhân sự vào #/admin, cư dân vào #/portal.
+            map.put("home", role.atLeast(Role.SUPPORT) ? "admin" : "portal");
+            map.put("superAdmin", superAdmin);
+            map.put("locked", locked);
+            map.put("lockReason", lockReason);
+            map.put("displayName", displayName);
+            map.put("email", email);
+            map.put("discord", discord);
+            map.put("gameId", gameId);
+            map.put("createdAt", createdAt);
+            map.put("passwordChangedAt", passwordChangedAt);
+            map.put("mustChangePassword", mustChangePassword);
+            map.put("notificationsSeenAt", notificationsSeenAt);
+            return map;
+        }
     }
 
-    public Login authenticate(Map<String, String> form, boolean register, String previousToken)
-            throws IOException, GeneralSecurityException {
-        String username = form.getOrDefault("username", "").toLowerCase(Locale.ROOT);
-        String password = form.getOrDefault("password", "");
-        if (!username.matches("[a-z0-9_]{3,24}") || password.length() < 10 || password.length() > 128) {
-            throw new RequestError(400, "Kiểm tra lại tên tài khoản và độ dài mật khẩu.");
-        }
+    public AccountService(Path runtime, List<String> superAdmins) throws IOException {
+        this.accounts = Files.createDirectories(runtime.resolve("accounts"));
+        this.profiles = new PropertiesStore(runtime.resolve("profiles"));
+        this.sessionFile = runtime.resolve("sessions.properties");
+        this.superAdmins = List.copyOf(superAdmins);
+        loadSessions();
+    }
 
-        Path account = accounts.resolve(username + ".txt");
+    // ---------- Đăng ký / đăng nhập ----------
+
+    /**
+     * @param localRequest yêu cầu đến từ chính máy chủ (127.0.0.1). Chỉ khi đó mới tạo được tài khoản
+     *                     có tên nằm trong BIGCITY_ADMINS, để người khác không chiếm trước tên quản trị.
+     */
+    public Login authenticate(Map<String, String> form, boolean register, String previousToken, boolean localRequest)
+            throws IOException, GeneralSecurityException {
+        String username = form.getOrDefault("username", "").strip().toLowerCase(Locale.ROOT);
+        String password = form.getOrDefault("password", "");
+        if (!username.matches(USERNAME)) {
+            throw new RequestError(400, "Tên tài khoản gồm 3–24 ký tự: chữ không dấu, số hoặc dấu gạch dưới.");
+        }
+        Path account = passwordFile(username);
         if (register) {
-            if (admins.contains(username) || !saveAccount(account, password)) {
+            validatePassword(username, password);
+            String email = Forms.email(form, "email");
+            if ((superAdmins.contains(username) && !localRequest) || !savePassword(account, password, false)) {
                 throw new RequestError(409, "Tên tài khoản đã được sử dụng hoặc đã được dành riêng.");
             }
-        } else if (!verifyPassword(account, password)) {
-            throw new RequestError(401, "Tên tài khoản hoặc mật khẩu không đúng.");
+            Properties profile = new Properties();
+            profile.setProperty("createdAt", Instant.now().toString());
+            profile.setProperty("displayName", username);
+            profile.setProperty("email", email);
+            profiles.save(username, profile);
+        } else {
+            if (!permitFailure(username)) {
+                throw new RequestError(429, "Tài khoản tạm khóa đăng nhập 15 phút vì nhập sai nhiều lần.");
+            }
+            if (password.isEmpty() || password.length() > 128 || !verifyPassword(account, password)) {
+                recordFailure(username);
+                throw new RequestError(401, "Tên tài khoản hoặc mật khẩu không đúng.");
+            }
+            clearFailures(username);
+            Account details = account(username);
+            if (details.locked()) {
+                throw new RequestError(403, "Tài khoản đã bị khóa" + (details.lockReason().isEmpty() ? "." : ": " + details.lockReason()));
+            }
         }
-
-        sessions.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now());
-        sessions.remove(previousToken);
+        if (previousToken != null && !previousToken.isEmpty()) sessions.remove(hashToken(previousToken));
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes(32));
-        sessions.put(token, new Session(username, now() + SESSION_SECONDS));
+        sessions.put(hashToken(token), new Session(username, now() + SESSION_SECONDS));
+        saveSessions();
         return new Login(username, token);
     }
 
     public String activeUsername(String token) {
-        Session session = sessions.get(token);
+        if (token == null || token.isEmpty()) return null;
+        Session session = sessions.get(hashToken(token));
         return session != null && session.expiresAt() > now() ? session.username() : null;
     }
 
-    public void logout(String token) {
-        sessions.remove(token);
+    public void logout(String token) throws IOException {
+        if (token != null && !token.isEmpty() && sessions.remove(hashToken(token)) != null) saveSessions();
     }
 
-    public boolean isAdmin(String username) {
-        return admins.contains(username);
+    // ---------- Hồ sơ cá nhân ----------
+
+    public boolean exists(String username) {
+        return username != null && username.matches(USERNAME) && Files.isRegularFile(passwordFile(username));
     }
+
+    public Account account(String username) throws IOException {
+        if (!exists(username)) throw new RequestError(404, "Không tìm thấy tài khoản.");
+        Properties profile = profiles.read(username);
+        if (profile == null) profile = new Properties();
+        boolean superAdmin = superAdmins.contains(username);
+        String created = profile.getProperty("createdAt");
+        if (created == null) {
+            // Tài khoản tạo trước khi có hồ sơ: lấy thời điểm tệp mật khẩu một lần rồi lưu cố định,
+            // để ngày tham gia không đổi khi mật khẩu được đổi sau này.
+            created = persistCreatedAt(username);
+        }
+        return new Account(username, superAdmin ? Role.ADMIN : Role.parse(profile.getProperty("role")), superAdmin,
+                !superAdmin && "true".equals(profile.getProperty("locked")), profile.getProperty("lockReason", ""),
+                profile.getProperty("displayName", username), profile.getProperty("email", ""),
+                profile.getProperty("discord", ""), profile.getProperty("gameId", ""), created,
+                profile.getProperty("passwordChangedAt", ""), "true".equals(profile.getProperty("mustChangePassword")),
+                profile.getProperty("notificationsSeenAt", ""));
+    }
+
+    private synchronized String persistCreatedAt(String username) throws IOException {
+        Properties profile = profileOf(username);
+        String created = profile.getProperty("createdAt");
+        if (created != null) return created;
+        created = Files.getLastModifiedTime(passwordFile(username)).toInstant().toString();
+        profile.setProperty("createdAt", created);
+        profiles.save(username, profile);
+        return created;
+    }
+
+    /** Đánh dấu đã xem thông báo đến thời điểm hiện tại. */
+    public synchronized void markNotificationsSeen(String username) throws IOException {
+        account(username);
+        Properties profile = profileOf(username);
+        profile.setProperty("notificationsSeenAt", Instant.now().toString());
+        profiles.save(username, profile);
+    }
+
+    public Role role(String username) throws IOException {
+        return exists(username) ? account(username).role() : Role.PLAYER;
+    }
+
+    public boolean isAdmin(String username) throws IOException {
+        return role(username) == Role.ADMIN;
+    }
+
+    public synchronized Account updateProfile(String username, Map<String, String> form) throws IOException {
+        account(username);
+        String displayName = Forms.text(form, "displayName", "Tên hiển thị", 2, 40);
+        String email = Forms.email(form, "email");
+        String discord = Forms.optional(form, "discord", "Discord", 40);
+        if (!discord.isEmpty() && !discord.matches("[A-Za-z0-9_.]{2,32}")) {
+            throw new RequestError(400, "Tên Discord gồm 2–32 ký tự: chữ, số, dấu chấm hoặc gạch dưới.");
+        }
+        String gameId = Forms.optional(form, "gameId", "Mã định danh FiveM", 80);
+        if (!gameId.isEmpty() && !gameId.matches("(license|license2|steam|discord|fivem):[A-Za-z0-9]{1,64}")) {
+            throw new RequestError(400, "Mã định danh FiveM có dạng license:xxxx, steam:xxxx hoặc discord:xxxx.");
+        }
+        if (!gameId.isEmpty()) {
+            for (String other : usernames()) {
+                if (!other.equals(username) && gameId.equals(account(other).gameId())) {
+                    throw new RequestError(409, "Mã định danh FiveM đã gắn với tài khoản khác.");
+                }
+            }
+        }
+        Properties profile = profileOf(username);
+        profile.setProperty("displayName", displayName);
+        profile.setProperty("email", email);
+        profile.setProperty("discord", discord);
+        profile.setProperty("gameId", gameId);
+        profiles.save(username, profile);
+        return account(username);
+    }
+
+    public synchronized void changePassword(String username, Map<String, String> form, String keepToken)
+            throws IOException, GeneralSecurityException {
+        String current = form.getOrDefault("current", "");
+        String next = form.getOrDefault("password", "");
+        if (!verifyPassword(passwordFile(username), current)) {
+            throw new RequestError(400, "Mật khẩu hiện tại không đúng.");
+        }
+        if (current.equals(next)) throw new RequestError(400, "Mật khẩu mới phải khác mật khẩu hiện tại.");
+        validatePassword(username, next);
+        savePassword(passwordFile(username), next, true);
+        Properties profile = profileOf(username);
+        profile.setProperty("passwordChangedAt", Instant.now().toString());
+        profile.remove("mustChangePassword");
+        profiles.save(username, profile);
+        revokeSessions(username, keepToken);
+    }
+
+    // ---------- Quản trị ----------
+
+    public List<String> usernames() throws IOException {
+        List<String> names = new ArrayList<>();
+        try (var files = Files.newDirectoryStream(accounts, "*.txt")) {
+            for (Path file : files) {
+                String name = file.getFileName().toString();
+                name = name.substring(0, name.length() - 4);
+                if (name.matches(USERNAME)) names.add(name);
+            }
+        }
+        names.sort(null);
+        return names;
+    }
+
+    public synchronized Account setRole(String actor, String username, String roleKey) throws IOException {
+        Account target = guardTarget(actor, username);
+        Role role = Role.parse(roleKey);
+        if (!role.key().equals(roleKey)) throw new RequestError(400, "Quyền không hợp lệ.");
+        Properties profile = profileOf(target.username());
+        profile.setProperty("role", role.key());
+        profiles.save(target.username(), profile);
+        return account(username);
+    }
+
+    public synchronized Account setLocked(String actor, String username, boolean locked, String reason) throws IOException {
+        Account target = guardTarget(actor, username);
+        Properties profile = profileOf(target.username());
+        if (locked) {
+            profile.setProperty("locked", "true");
+            profile.setProperty("lockReason", reason);
+            revokeSessions(username, null);
+        } else {
+            profile.remove("locked");
+            profile.remove("lockReason");
+        }
+        profiles.save(username, profile);
+        return account(username);
+    }
+
+    /** Đặt mật khẩu tạm. Người chơi phải đổi mật khẩu sau lần đăng nhập tiếp theo. */
+    public synchronized String resetPassword(String actor, String username) throws IOException, GeneralSecurityException {
+        Account target = guardTarget(actor, username);
+        String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+        StringBuilder temporary = new StringBuilder();
+        for (int i = 0; i < 14; i++) temporary.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        savePassword(passwordFile(target.username()), temporary.toString(), true);
+        Properties profile = profileOf(target.username());
+        profile.setProperty("mustChangePassword", "true");
+        profile.setProperty("passwordChangedAt", Instant.now().toString());
+        profiles.save(target.username(), profile);
+        revokeSessions(username, null);
+        return temporary.toString();
+    }
+
+    private Account guardTarget(String actor, String username) throws IOException {
+        Account target = account(username);
+        if (target.superAdmin()) throw new RequestError(409, "Quản trị gốc được cấu hình bằng BIGCITY_ADMINS, không sửa trên web.");
+        if (target.username().equals(actor)) throw new RequestError(409, "Không thể tự thay đổi quyền hoặc khóa chính mình.");
+        return target;
+    }
+
+    // ---------- Giới hạn thử ----------
 
     public synchronized boolean permitAttempt(String ip) {
         long now = now();
@@ -83,7 +311,45 @@ public final class AccountService {
         return true;
     }
 
-    private boolean saveAccount(Path account, String password) throws IOException, GeneralSecurityException {
+    private synchronized boolean permitFailure(String username) {
+        long now = now();
+        failures.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now);
+        return failures.getOrDefault(username, new Attempts(0, 0)).count() < 8;
+    }
+
+    private synchronized void recordFailure(String username) {
+        Attempts window = failures.getOrDefault(username, new Attempts(0, now() + 900));
+        failures.put(username, new Attempts(window.count() + 1, window.expiresAt()));
+    }
+
+    private synchronized void clearFailures(String username) {
+        failures.remove(username);
+    }
+
+    // ---------- Lưu trữ ----------
+
+    private static void validatePassword(String username, String password) {
+        if (password.length() < 10 || password.length() > 128) {
+            throw new RequestError(400, "Mật khẩu cần từ 10 đến 128 ký tự.");
+        }
+        if (password.toLowerCase(Locale.ROOT).contains(username)) {
+            throw new RequestError(400, "Mật khẩu không được chứa tên tài khoản.");
+        }
+        if (password.chars().distinct().count() < 4) {
+            throw new RequestError(400, "Mật khẩu quá đơn giản. Hãy dùng nhiều ký tự khác nhau.");
+        }
+    }
+
+    private Properties profileOf(String username) throws IOException {
+        Properties profile = profiles.read(username);
+        return profile == null ? new Properties() : profile;
+    }
+
+    private Path passwordFile(String username) {
+        return accounts.resolve(username + ".txt");
+    }
+
+    private boolean savePassword(Path account, String password, boolean replace) throws IOException, GeneralSecurityException {
         byte[] salt = randomBytes(16);
         Base64.Encoder encoder = Base64.getEncoder();
         String record = encoder.encodeToString(salt) + ":" + encoder.encodeToString(hash(password, salt));
@@ -91,8 +357,8 @@ public final class AccountService {
         try {
             Files.writeString(pending, record);
             synchronized (accounts) {
-                if (Files.exists(account)) return false;
-                Files.move(pending, account, StandardCopyOption.ATOMIC_MOVE);
+                if (!replace && Files.exists(account)) return false;
+                Files.move(pending, account, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 return true;
             }
         } finally {
@@ -105,7 +371,8 @@ public final class AccountService {
             hash(password, new byte[16]);
             return false;
         }
-        String[] record = Files.readString(account).split(":", 2);
+        String[] record = Files.readString(account).strip().split(":", 2);
+        if (record.length != 2) return false;
         Base64.Decoder decoder = Base64.getDecoder();
         return MessageDigest.isEqual(hash(password, decoder.decode(record[0])), decoder.decode(record[1]));
     }
@@ -116,6 +383,51 @@ public final class AccountService {
             return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(key).getEncoded();
         } finally {
             key.clearPassword();
+        }
+    }
+
+    private void revokeSessions(String username, String keepToken) throws IOException {
+        String keep = keepToken == null || keepToken.isEmpty() ? "" : hashToken(keepToken);
+        sessions.entrySet().removeIf(entry -> entry.getValue().username().equals(username) && !entry.getKey().equals(keep));
+        saveSessions();
+    }
+
+    private void loadSessions() throws IOException {
+        if (!Files.isRegularFile(sessionFile)) return;
+        Properties stored = new Properties();
+        try (var reader = Files.newBufferedReader(sessionFile, StandardCharsets.UTF_8)) {
+            stored.load(reader);
+        }
+        long now = now();
+        for (String key : stored.stringPropertyNames()) {
+            String[] value = stored.getProperty(key).split("\\|", 2);
+            if (value.length == 2 && value[1].matches("[0-9]+") && Long.parseLong(value[1]) > now) {
+                sessions.put(key, new Session(value[0], Long.parseLong(value[1])));
+            }
+        }
+    }
+
+    private synchronized void saveSessions() throws IOException {
+        long now = now();
+        sessions.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now);
+        Properties stored = new Properties();
+        sessions.forEach((key, session) -> stored.setProperty(key, session.username() + "|" + session.expiresAt()));
+        Path pending = Files.createTempFile(sessionFile.getParent(), "sessions-", ".tmp");
+        try {
+            try (var writer = Files.newBufferedWriter(pending, StandardCharsets.UTF_8)) {
+                stored.store(writer, null);
+            }
+            Files.move(pending, sessionFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(pending);
+        }
+    }
+
+    private static String hashToken(String token) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException failure) {
+            throw new IllegalStateException(failure);
         }
     }
 

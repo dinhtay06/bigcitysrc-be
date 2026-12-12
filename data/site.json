@@ -1,13 +1,24 @@
 {
   "status": "SẮP RA MẮT",
   "launcherUrl": "",
+  "serverAddress": "103.186.66.202",
+  "joinUrl": "https://cfx.re/join/gaaqbyo",
   "discordUrl": "",
   "trailerUrl": "",
   "tiktokUrl": "",
   "youtubeUrl": "",
   "members": [
-    { "name": "Baron", "role": "Thống đốc" },
-    { "name": "Hoàng Katis", "role": "Thị trưởng" },
-    { "name": "SSS Team", "role": "Nhà sáng lập" }
+    {
+      "name": "Baron",
+      "role": "Thống đốc"
+    },
+    {
+      "name": "Hoàng Katis",
+      "role": "Thị trưởng"
+    },
+    {
+      "name": "SSS Team",
+      "role": "Nhà sáng lập"
+    }
   ]
 }

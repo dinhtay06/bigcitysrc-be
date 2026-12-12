@@ -1,58 +1,111 @@
-# Chạy BIG CITY
+# BIG CITY Backend
 
-Mở PowerShell ở thư mục dự án chứa cả `frontend` và `backend`. Cần Node.js 20+, JDK 21+ và Maven 3.9+.
+Java 21, Maven, máy chủ HTTP có sẵn của JDK. Thư viện ngoài duy nhất là SDK payOS (kèm Jackson).
 
 ```powershell
-npm.cmd --prefix frontend ci
-npm.cmd --prefix frontend run build
 mvn -f backend/pom.xml package
-java -jar backend/target/bigcity-server-1.0.0.jar
+java -jar backend/target/bigcity-server-1.0.0.jar          # cổng 8080
+java -jar backend/target/bigcity-server-1.0.0.jar 9090     # cổng khác
 ```
 
-Mở `http://127.0.0.1:8080`. Lệnh build xuất trang vào `frontend/dist`. Nếu chỉ host bản tĩnh thì dùng thư mục này, gồm cả `assets` và `data`. Cổng cư dân cần Java phục vụ frontend và API cùng origin.
+Chạy trong IntelliJ: mở `backend/pom.xml` dạng dự án Maven, chạy lớp `vn.bigcity.BigCityServer` với thư mục làm việc là `backend` hoặc thư mục gốc dự án. Cấu hình xem [README gốc](../README.md#cấu-hình) và `bigcity.example.properties`.
 
-## Mã nguồn backend
+## Mã nguồn
 
-Mở `backend/pom.xml` dưới dạng dự án Maven trong IntelliJ, rồi mở `src/main/java/vn/bigcity`. Có thể chạy lớp `vn.bigcity.BigCityServer` với thư mục làm việc là `backend` hoặc thư mục gốc của dự án.
-
-| Tệp trong `src/main/java/vn/bigcity` | Phụ trách |
+| Gói trong `src/main/java/vn/bigcity` | Phụ trách |
 | --- | --- |
-| `BigCityServer.java` | Khởi động máy chủ và tác vụ đối soát |
-| `http/BigCityHttpHandler.java` | Đường dẫn API, cookie, JSON và tệp tĩnh |
-| `auth/AccountService.java` | Đăng ký, đăng nhập, phiên và quyền quản trị |
-| `resident/ResidentRequests.java` | Hồ sơ nhập vai, hỗ trợ và lưu trạng thái đơn nạp |
-| `payment/PayOSPayments.java` | Tạo link, hủy và đối soát với payOS |
+| `BigCityServer` | Khởi động, in trạng thái cấu hình, lịch đối soát payOS 10 giây/lần |
+| `config/AppConfig` | Đọc biến môi trường và `bigcity.properties` |
+| `auth/AccountService`, `auth/Role` | Mật khẩu PBKDF2, phiên, hồ sơ cá nhân, quyền, khoá, mật khẩu tạm, giới hạn đăng nhập sai |
+| `resident/ResidentRequests` | Hồ sơ nhập vai, ticket hội thoại, đơn nạp, số dư, đối soát thủ công |
+| `payment/PayOSPayments` | Tạo link, huỷ, đối soát, xác thực webhook payOS |
+| `content/ContentStore` | `data/site.json`, `rules.json`, `news.json` (sửa bản tin có bản sao lưu) |
+| `validation/Forms` | Kiểm tra độ dài, email, URL HTTPS, số |
+| `storage/PropertiesStore` | Ghi tệp `.properties` nguyên tử |
+| `http/*` | `BigCityHttpHandler` (tệp tĩnh, lỗi, header bảo mật), `Router`, `ApiSupport` (CSRF, phân quyền) và các nhóm API `PublicRoutes`, `AccountRoutes`, `ResidentRoutes`, `AdminRoutes` |
 
-`data/` chứa nội dung cấu hình. `runtime/` lưu tài khoản và lịch sử giao dịch. Maven đóng gói ứng dụng vào `target/`.
+## API
 
-## Tài khoản quản trị
+Mọi đường dẫn `/api/admin/*` và `/api/staff/*` đi qua một lớp kiểm tra chung (ít nhất Hỗ trợ viên), sau đó từng API tự kiểm tra quyền cụ thể. Mọi yêu cầu `POST` từ trình duyệt dùng `application/x-www-form-urlencoded` và phải có header `Origin` trùng `BIGCITY_ORIGIN` (localhost và 127.0.0.1 được coi là một khi chạy cục bộ). Lỗi trả về `{"error": "..."}` với mã HTTP phù hợp.
 
-1. Khi máy chủ còn chạy cục bộ, vào **Cổng cư dân** và đăng ký tài khoản cho người quản trị. Với tài khoản đã có, xác minh chủ sở hữu trước khi cấp quyền.
-2. Dừng Java. Đặt biến môi trường `BIGCITY_ADMINS` thành danh sách tên đăng nhập đã tạo, ngăn cách bằng dấu phẩy, rồi chạy lại Java.
-3. Đăng nhập lại và chọn **Quản trị** trong cổng cư dân để duyệt hồ sơ hoặc trả lời yêu cầu hỗ trợ.
+| Phương thức | Đường dẫn | Quyền | Mô tả |
+| --- | --- | --- | --- |
+| GET | `/api/site`, `/api/news`, `/api/rules` | Công khai | Nội dung trang |
+| GET | `/api/session` | Công khai | Tài khoản đang đăng nhập hoặc `{}`. Có `role` và `home` (`admin` cho nhân sự, `portal` cho cư dân) |
+| POST | `/api/register` | Công khai | `username`, `password`, `email` (tuỳ chọn) |
+| POST | `/api/login`, `/api/logout` | Công khai | Đăng nhập/đăng xuất, đặt cookie `bigcity_session` |
+| GET | `/api/account` | Cư dân | Tổng quan: hồ sơ, số dư, trạng thái hồ sơ nhập vai, ticket mở |
+| POST | `/api/account/profile` | Cư dân | `displayName`, `email`, `discord`, `gameId` |
+| POST | `/api/account/password` | Cư dân | `current`, `password`. Đăng xuất các phiên khác |
+| GET | `/api/resident/dashboard` | Cư dân | Dữ liệu trang Tổng quan: tài khoản, hồ sơ, ví + 3 giao dịch gần nhất, ticket, thông báo, 3 bản tin, link launcher/Discord/địa chỉ máy chủ |
+| POST | `/api/resident/notifications/seen` | Cư dân | Đánh dấu đã xem thông báo (lưu `notificationsSeenAt` trong hồ sơ) |
+| GET/POST | `/api/resident/application` | Cư dân | Xem/gửi hồ sơ: `title`, `body`, `characterAge`, `occupation`, `rules=yes` |
+| GET/POST | `/api/resident/support` | Cư dân | Danh sách/mở ticket: `category`, `title`, `body` |
+| POST | `/api/resident/support/reply` | Cư dân | `id`, `message`, `action=reply|close` |
+| GET/POST | `/api/resident/deposits` | Cư dân | Ví và lịch sử; tạo đơn `amount`. `?sync=payos-…` đối soát ngay |
+| POST | `/api/resident/deposits/cancel` | Cư dân | `id` |
+| GET | `/api/admin/stats` | Hỗ trợ viên | Người chơi, hồ sơ chờ duyệt, giao dịch, ticket chờ phản hồi, 5 việc mới nhất |
+| GET/POST | `/api/admin/config` | Quản trị | Trạng thái máy chủ (chỉ đọc) và sửa `data/site.json` |
+| GET | `/api/staff/requests` | Hỗ trợ viên | Lọc `kind`, `status`, `q` |
+| POST | `/api/staff/requests` | Hỗ trợ viên / Quản trị | Duyệt hồ sơ, trả lời ticket (`message`, `action`); giao dịch cần Quản trị. Luôn gửi `id` và `revision` |
+| POST | `/api/staff/sync` | Quản trị | Đối soát ngay một đơn payOS |
+| GET/POST | `/api/admin/accounts` | Hỗ trợ viên xem / Quản trị sửa | `action=role|lock|unlock|reset` |
+| POST | `/api/admin/news` | Quản trị | `action=save|delete` |
+| POST | `/api/payos/webhook` | payOS | Xác thực chữ ký checksum |
+| GET | `/api/game/player` | FiveM | `Authorization: Bearer <BIGCITY_GAME_TOKEN>`, `?identifier=` hoặc `?username=` |
 
-```powershell
-$env:BIGCITY_ADMINS = 'ten_quan_tri'
-java -jar backend/target/bigcity-server-1.0.0.jar
+## Nạp tiền qua payOS
+
+1. Trong my.payos.vn tạo kênh thanh toán, lấy **Client ID**, **API Key**, **Checksum Key** và đặt vào `PAYOS_CLIENT_ID`, `PAYOS_API_KEY`, `PAYOS_CHECKSUM_KEY`. Đặt `BIGCITY_ORIGIN` là địa chỉ HTTPS thật để người chơi được đưa về đúng trang sau khi trả tiền.
+2. Đặt Webhook URL của kênh là `https://<tên-miền>/api/payos/webhook`. Webhook chỉ để báo sớm; Java luôn hỏi lại API payOS theo mã đơn trước khi cộng tiền, và vẫn tự đối soát 10 giây/lần nếu không có webhook.
+3. Người chơi nạp 10.000–10.000.000 VNĐ, mỗi tài khoản một đơn chờ. Link hết hạn sau 30 phút.
+
+Xử lý lỗi:
+
+| Tình huống | Kết quả |
+| --- | --- |
+| payOS từ chối tạo link (sai khoá, dữ liệu không hợp lệ) | Đơn chuyển **Không thành công** kèm mã lỗi, người chơi tạo đơn mới ngay |
+| Mất kết nối payOS | Đơn giữ **Chờ thanh toán** với thông báo “Đang kết nối lại”, Java thử lại. Người chơi có thể huỷ |
+| Người chơi huỷ khi chưa có link | Java kiểm tra payOS; nếu chưa tồn tại thì huỷ ngay, nếu đã có thì huỷ trên payOS |
+| Trả thiếu/thừa hoặc trả sau khi link hết hạn | **Cần đối soát**. Quản trị kiểm tra trên payOS rồi vào Quản trị → Giao dịch → Xử lý để cộng số tiền thực nhận hoặc từ chối |
+| Không liên lạc payOS suốt 1 ngày sau hạn và chưa từng có link | Đơn hết hạn |
+
+`PAYOS_BASE_URL` chỉ dùng khi kiểm thử với máy chủ giả lập; để trống trên máy thật.
+
+Số dư hiện chỉ dùng trên web (tổng các đơn đã cộng). Chưa có chức năng tiêu số dư hay chuyển vào game.
+
+## Kết nối máy chủ FiveM
+
+Đặt `BIGCITY_GAME_TOKEN` thành một chuỗi ngẫu nhiên dài và dùng cùng giá trị trong resource FiveM. Người chơi điền **Mã định danh FiveM** (ví dụ `license:…`) trong Trang cá nhân. Máy chủ game gọi:
+
+```
+GET https://<tên-miền>/api/game/player?identifier=license:xxxx
+Authorization: Bearer <BIGCITY_GAME_TOKEN>
 ```
 
-Tên nằm trong danh sách quản trị được dành riêng, nên phải tạo và xác minh tài khoản trước khi đưa vào danh sách. Trên máy chủ thật, đặt `BIGCITY_ORIGIN` thành origin HTTPS của web, phục vụ qua reverse proxy TLS và đặt `BIGCITY_RUNTIME` trên ổ bền vững cho một tiến trình Java. Sao lưu cả `accounts` và `requests` trong thư mục runtime.
+Kết quả: `found`, `username`, `role`, `locked`, `whitelisted` (hồ sơ đã duyệt), `allowed` (đã duyệt và không bị khoá), `characterName`, `balance`. Ví dụ chặn người chưa được duyệt trong `server.lua`:
+
+```lua
+local API = GetConvar('bigcity_api', 'https://bigcity.vn')
+local TOKEN = GetConvar('bigcity_token', '')
+
+AddEventHandler('playerConnecting', function(name, setKickReason, deferrals)
+  local src = source
+  deferrals.defer()
+  local license = GetPlayerIdentifierByType(src, 'license')
+  PerformHttpRequest(API .. '/api/game/player?identifier=' .. license, function(status, body)
+    local data = status == 200 and json.decode(body) or nil
+    if data and data.allowed then deferrals.done()
+    else deferrals.done('Bạn chưa được duyệt hồ sơ tại ' .. API) end
+  end, 'GET', '', { Authorization = 'Bearer ' .. TOKEN })
+end)
+```
+
+Đoạn Lua là mẫu, cần thử trên máy chủ FiveM của BIG CITY. Cần cung cấp: địa chỉ HTTPS của web mà máy chủ game truy cập được, giá trị `BIGCITY_GAME_TOKEN`, và loại mã định danh muốn dùng (license, steam hoặc discord).
 
 ## Vận hành
 
-- **Hồ sơ nhập vai** có trạng thái chờ, đã duyệt hoặc cần gửi lại. Người chơi có thể sửa và gửi lại khi được yêu cầu. Cổng web lưu phiên bản hồ sơ gần nhất của mỗi người chơi.
-- **Hỗ trợ** cho phép mỗi tài khoản có một yêu cầu đang chờ. Quản trị gửi phản hồi và đóng yêu cầu. Người chơi xem lại các yêu cầu cũ hoặc mở yêu cầu mới sau khi nhận phản hồi.
-- **Luật nhập vai** nằm trong `backend/data/rules.json`. Nội dung hiện tại là mẫu để đội ngũ chỉnh trước khi mở cửa.
-- **Launcher, trailer, Discord, TikTok, YouTube, thành viên và trạng thái máy chủ** lấy từ `backend/data/site.json`. Điền URL HTTPS chính thức để bật các nút.
-- **Hình nền màn hình truy cập** nằm trong `frontend/public/city-entry.png`. Giao diện và cổng cư dân nằm trong `frontend/src`.
-- Hồ sơ được duyệt trên web. Việc cấp quyền vào game cần tích hợp với máy chủ FiveM.
-
-## Nạp tiền tự động qua payOS
-
-Tạo kênh thanh toán trong payOS. Đặt `PAYOS_CLIENT_ID`, `PAYOS_API_KEY` và `PAYOS_CHECKSUM_KEY` trong môi trường của tiến trình Java. Trên máy chủ thật, đặt `BIGCITY_ORIGIN` thành địa chỉ HTTPS của web để người chơi quay lại sau khi thanh toán. Khi cấu hình đủ ba khóa, cổng cư dân sẽ cho phép tạo đơn. [Tài liệu payOS](https://payos.vn/docs/)
-
-Người chơi mở **Nạp tiền & số dư**, nhập 10.000–10.000.000 VNĐ và chờ link payOS xuất hiện. Mỗi tài khoản có tối đa một yêu cầu đang chờ. Người chơi có thể quay lại mở link hoặc yêu cầu hủy khi payOS chưa ghi nhận tiền. Link được tạo với thời hạn 30 phút.
-
-Java tự kiểm tra các đơn đang chờ với API payOS theo chu kỳ. Khi payOS xác nhận đúng mã đơn, link và toàn bộ số tiền, Java ghi nhận giao dịch và tính lại số dư từ lịch sử. Java tiếp tục đối soát khi người chơi đóng trình duyệt hoặc máy chủ khởi động lại. Dữ liệu trên URL quay về chỉ dùng để mở lại màn hình số dư.
-
-Quản trị viên có thể xem trạng thái và mã đơn trong **Quản trị**. Với đơn báo cần đối soát, kiểm tra mã đơn trên payOS và xử lý qua mục **Hỗ trợ**. Các yêu cầu chuyển khoản cũ vẫn có thể được xử lý theo sao kê. Số dư hiện dùng trong cổng web.
+- Sao lưu `runtime/` (accounts, profiles, requests, sessions.properties) và `data/`.
+- Nhật ký thao tác quản trị (`[admin] …`) và lỗi (`[error] …`, `payOS …`) in ra cửa sổ Java.
+- Luật trong `data/rules.json` là mẫu; chỉnh trước khi mở cửa. Liên kết Discord, TikTok, YouTube, launcher, trailer, địa chỉ máy chủ FiveM (`serverAddress`, ví dụ `cfx.re/join/abc123`) và danh sách thành viên nằm trong `data/site.json`; sửa được tại Khu điều hành → Cấu hình. Cư dân đã được duyệt thấy lệnh `connect` và nút mở FiveM khi có `serverAddress`.
+- Ngày tham gia lưu trong `runtime/profiles/<tên>.properties` (`createdAt`). Tài khoản cũ chưa có hồ sơ được gán một lần theo thời điểm tệp mật khẩu rồi giữ cố định.

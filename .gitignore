@@ -6,3 +6,5 @@
 .env
 .env.*
 !.env.example
+bigcity.properties
+/data/news.backup.json

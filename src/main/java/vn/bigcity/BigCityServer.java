@@ -41,6 +41,8 @@ public final class BigCityServer {
                 + (Files.isRegularFile(config.frontend.resolve("index.html")) ? "" : " (CHƯA BUILD - chạy npm run build)"));
         System.out.println("  Quản trị gốc: " + (config.superAdmins.isEmpty() ? "chưa đặt BIGCITY_ADMINS" : String.join(", ", config.superAdmins)));
         System.out.println("  payOS: " + (payments.enabled() ? "đã bật" : "chưa cấu hình PAYOS_CLIENT_ID/API_KEY/CHECKSUM_KEY"));
+        System.out.println("  Google: " + (api.google.enabled() ? "đã bật, Redirect URI: " + api.google.redirectUri()
+                : "chưa cấu hình GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET"));
         System.out.println("  FiveM API: " + (config.gameToken.isEmpty() ? "tắt (đặt BIGCITY_GAME_TOKEN)" : "bật"));
     }
 }

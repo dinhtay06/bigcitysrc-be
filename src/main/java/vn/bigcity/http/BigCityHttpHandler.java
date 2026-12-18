@@ -31,6 +31,7 @@ public final class BigCityHttpHandler implements HttpHandler {
         this.api = api;
         PublicRoutes.register(router, api);
         AccountRoutes.register(router, api);
+        GoogleRoutes.register(router, api, api.google);
         ResidentRoutes.register(router, api);
         AdminRoutes.register(router, api);
     }

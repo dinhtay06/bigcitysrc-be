@@ -39,6 +39,8 @@ public final class AccountService {
     public static final String USERNAME = "[a-z0-9_]{3,24}";
     private final Path accounts;
     private final PropertiesStore profiles;
+    /** google/<sub>.properties → username: tra tài khoản theo mã Google. */
+    private final PropertiesStore googleIndex;
     private final Path sessionFile;
     private final List<String> superAdmins;
     private final SecureRandom random = new SecureRandom();
@@ -54,7 +56,7 @@ public final class AccountService {
     public record Account(String username, Role role, boolean superAdmin, boolean locked, String lockReason,
                           String displayName, String email, String discord, String gameId,
                           String createdAt, String passwordChangedAt, boolean mustChangePassword,
-                          String notificationsSeenAt) {
+                          String notificationsSeenAt, String googleEmail, boolean passwordless) {
         public Map<String, Object> toMap() {
             Map<String, Object> map = new java.util.LinkedHashMap<>();
             map.put("username", username);
@@ -74,6 +76,8 @@ public final class AccountService {
             map.put("passwordChangedAt", passwordChangedAt);
             map.put("mustChangePassword", mustChangePassword);
             map.put("notificationsSeenAt", notificationsSeenAt);
+            map.put("googleEmail", googleEmail);
+            map.put("passwordless", passwordless);
             return map;
         }
     }
@@ -81,6 +85,7 @@ public final class AccountService {
     public AccountService(Path runtime, List<String> superAdmins) throws IOException {
         this.accounts = Files.createDirectories(runtime.resolve("accounts"));
         this.profiles = new PropertiesStore(runtime.resolve("profiles"));
+        this.googleIndex = new PropertiesStore(runtime.resolve("google"));
         this.sessionFile = runtime.resolve("sessions.properties");
         this.superAdmins = List.copyOf(superAdmins);
         loadSessions();
@@ -125,11 +130,86 @@ public final class AccountService {
                 throw new RequestError(403, "Tài khoản đã bị khóa" + (details.lockReason().isEmpty() ? "." : ": " + details.lockReason()));
             }
         }
+        return createSession(username, previousToken);
+    }
+
+    /** Tạo phiên đăng nhập mới (dùng chung cho mật khẩu và Google). */
+    public Login createSession(String username, String previousToken) throws IOException {
         if (previousToken != null && !previousToken.isEmpty()) sessions.remove(hashToken(previousToken));
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes(32));
         sessions.put(hashToken(token), new Session(username, now() + SESSION_SECONDS));
         saveSessions();
         return new Login(username, token);
+    }
+
+    // ---------- Google ----------
+
+    public synchronized String usernameForGoogle(String sub) throws IOException {
+        Properties link = googleIndex.read(sub);
+        String username = link == null ? null : link.getProperty("username");
+        return username != null && exists(username) ? username : null;
+    }
+
+    /** Gắn tài khoản Google vào tài khoản đang đăng nhập. */
+    public synchronized Account linkGoogle(String username, String sub, String email) throws IOException {
+        account(username);
+        String owner = usernameForGoogle(sub);
+        if (owner != null && !owner.equals(username)) throw new RequestError(409, "taken");
+        Properties profile = profileOf(username);
+        String previous = profile.getProperty("googleSub");
+        if (previous != null && !previous.equals(sub)) googleIndex.delete(previous);
+        profile.setProperty("googleSub", sub);
+        profile.setProperty("googleEmail", email);
+        if (profile.getProperty("email", "").isEmpty()) profile.setProperty("email", email);
+        profiles.save(username, profile);
+        Properties link = new Properties();
+        link.setProperty("username", username);
+        googleIndex.save(sub, link);
+        return account(username);
+    }
+
+    public synchronized Account unlinkGoogle(String username) throws IOException {
+        Properties profile = profileOf(username);
+        if ("true".equals(profile.getProperty("passwordless"))) {
+            throw new RequestError(409, "Hãy đặt mật khẩu trước khi hủy liên kết Google, nếu không sẽ không đăng nhập lại được.");
+        }
+        String sub = profile.getProperty("googleSub");
+        if (sub != null) googleIndex.delete(sub);
+        profile.remove("googleSub");
+        profile.remove("googleEmail");
+        profiles.save(username, profile);
+        return account(username);
+    }
+
+    /**
+     * Tạo tài khoản mới cho người đăng nhập Google lần đầu. Tên tài khoản lấy từ phần trước @ của email,
+     * thêm số nếu trùng. Tài khoản chưa có mật khẩu dùng được (passwordless) cho tới khi người chơi tự đặt.
+     */
+    public synchronized String createGoogleAccount(String sub, String email, String name)
+            throws IOException, GeneralSecurityException {
+        String base = email.contains("@") ? email.substring(0, email.indexOf('@')) : "cudan";
+        base = java.text.Normalizer.normalize(base, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+                .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "_").replaceAll("_+", "_").replaceAll("^_|_$", "");
+        if (base.length() < 3) base = base.isEmpty() ? "cudan" : "cudan_" + base;
+        if (base.length() > 20) base = base.substring(0, 20);
+        String username = base;
+        for (int i = 2; superAdmins.contains(username) || Files.exists(passwordFile(username)); i++) {
+            username = base + "_" + i;
+            if (i > 9999) throw new RequestError(409, "failed");
+        }
+        // Mật khẩu ngẫu nhiên không ai biết: chỉ đăng nhập được bằng Google cho tới khi đặt mật khẩu.
+        String unusable = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes(32));
+        if (!savePassword(passwordFile(username), unusable, false)) throw new RequestError(409, "failed");
+        String display = Forms.clean(name);
+        if (display.length() < 2 || display.length() > 40) display = username;
+        Properties profile = new Properties();
+        profile.setProperty("createdAt", Instant.now().toString());
+        profile.setProperty("displayName", display);
+        profile.setProperty("email", email);
+        profile.setProperty("passwordless", "true");
+        profiles.save(username, profile);
+        linkGoogle(username, sub, email);
+        return username;
     }
 
     public String activeUsername(String token) {
@@ -164,7 +244,8 @@ public final class AccountService {
                 profile.getProperty("displayName", username), profile.getProperty("email", ""),
                 profile.getProperty("discord", ""), profile.getProperty("gameId", ""), created,
                 profile.getProperty("passwordChangedAt", ""), "true".equals(profile.getProperty("mustChangePassword")),
-                profile.getProperty("notificationsSeenAt", ""));
+                profile.getProperty("notificationsSeenAt", ""), profile.getProperty("googleEmail", ""),
+                "true".equals(profile.getProperty("passwordless")));
     }
 
     private synchronized String persistCreatedAt(String username) throws IOException {
@@ -225,7 +306,8 @@ public final class AccountService {
             throws IOException, GeneralSecurityException {
         String current = form.getOrDefault("current", "");
         String next = form.getOrDefault("password", "");
-        if (!verifyPassword(passwordFile(username), current)) {
+        boolean passwordless = "true".equals(profileOf(username).getProperty("passwordless"));
+        if (!passwordless && !verifyPassword(passwordFile(username), current)) {
             throw new RequestError(400, "Mật khẩu hiện tại không đúng.");
         }
         if (current.equals(next)) throw new RequestError(400, "Mật khẩu mới phải khác mật khẩu hiện tại.");
@@ -234,6 +316,7 @@ public final class AccountService {
         Properties profile = profileOf(username);
         profile.setProperty("passwordChangedAt", Instant.now().toString());
         profile.remove("mustChangePassword");
+        profile.remove("passwordless");
         profiles.save(username, profile);
         revokeSessions(username, keepToken);
     }
@@ -287,6 +370,7 @@ public final class AccountService {
         savePassword(passwordFile(target.username()), temporary.toString(), true);
         Properties profile = profileOf(target.username());
         profile.setProperty("mustChangePassword", "true");
+        profile.remove("passwordless");
         profile.setProperty("passwordChangedAt", Instant.now().toString());
         profiles.save(target.username(), profile);
         revokeSessions(username, null);

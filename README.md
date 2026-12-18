@@ -16,6 +16,7 @@ Chạy trong IntelliJ: mở `backend/pom.xml` dạng dự án Maven, chạy lớ
 | --- | --- |
 | `BigCityServer` | Khởi động, in trạng thái cấu hình, lịch đối soát payOS 10 giây/lần |
 | `config/AppConfig` | Đọc biến môi trường và `bigcity.properties` |
+| `auth/GoogleAuth` | OAuth Google: tạo URL, đổi code lấy id_token, kiểm tra |
 | `auth/AccountService`, `auth/Role` | Mật khẩu PBKDF2, phiên, hồ sơ cá nhân, quyền, khoá, mật khẩu tạm, giới hạn đăng nhập sai |
 | `resident/ResidentRequests` | Hồ sơ nhập vai, ticket hội thoại, đơn nạp, số dư, đối soát thủ công |
 | `payment/PayOSPayments` | Tạo link, huỷ, đối soát, xác thực webhook payOS |
@@ -36,6 +37,10 @@ Mọi đường dẫn `/api/admin/*` và `/api/staff/*` đi qua một lớp ki�
 | POST | `/api/login`, `/api/logout` | Công khai | Đăng nhập/đăng xuất, đặt cookie `bigcity_session` |
 | GET | `/api/account` | Cư dân | Tổng quan: hồ sơ, số dư, trạng thái hồ sơ nhập vai, ticket mở |
 | POST | `/api/account/profile` | Cư dân | `displayName`, `email`, `discord`, `gameId` |
+| GET | `/api/auth/providers` | Công khai | `{"google": true/false}` |
+| GET | `/api/auth/google/start?mode=login\|link` | Công khai / Cư dân | Chuyển sang Google |
+| GET | `/api/auth/google/callback` | Google | Đăng nhập, tạo tài khoản hoặc liên kết; trả về `#/portal?google=<kết quả>` |
+| POST | `/api/account/google/unlink` | Cư dân | Hủy liên kết (cần đã có mật khẩu) |
 | POST | `/api/account/password` | Cư dân | `current`, `password`. Đăng xuất các phiên khác |
 | GET | `/api/resident/dashboard` | Cư dân | Dữ liệu trang Tổng quan: tài khoản, hồ sơ, ví + 3 giao dịch gần nhất, ticket, thông báo, 3 bản tin, link launcher/Discord/địa chỉ máy chủ |
 | POST | `/api/resident/notifications/seen` | Cư dân | Đánh dấu đã xem thông báo (lưu `notificationsSeenAt` trong hồ sơ) |
@@ -53,6 +58,24 @@ Mọi đường dẫn `/api/admin/*` và `/api/staff/*` đi qua một lớp ki�
 | POST | `/api/admin/news` | Quản trị | `action=save|delete` |
 | POST | `/api/payos/webhook` | payOS | Xác thực chữ ký checksum |
 | GET | `/api/game/player` | FiveM | `Authorization: Bearer <BIGCITY_GAME_TOKEN>`, `?identifier=` hoặc `?username=` |
+
+## Đăng nhập Google
+
+1. Vào [Google Cloud Console](https://console.cloud.google.com/) → tạo dự án (ví dụ `BIG CITY Web`).
+2. **APIs & Services → OAuth consent screen**: chọn **External**, điền tên ứng dụng `BIG CITY`, email hỗ trợ, logo nếu có. Scope chỉ cần `openid`, `email`, `profile` (mặc định). Bấm **Publish app** để ai cũng đăng nhập được (khi còn ở chế độ Testing chỉ các email được thêm vào Test users mới dùng được).
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID**, loại **Web application**.
+   - **Authorized JavaScript origins**: `https://<tên-miền>` (và `http://127.0.0.1:8080` khi chạy trên máy).
+   - **Authorized redirect URIs**: `https://<tên-miền>/api/auth/google/callback` (và `http://127.0.0.1:8080/api/auth/google/callback`). Phải trùng chính xác với `BIGCITY_ORIGIN` + `/api/auth/google/callback`.
+4. Chép **Client ID** và **Client secret** vào `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` trong `bigcity.properties`, khởi động lại Java. Cửa sổ Java in ra `Google: đã bật, Redirect URI: …`, đối chiếu với Google Cloud.
+
+Hoạt động:
+
+- Màn hình đăng nhập có nút **ĐĂNG NHẬP BẰNG GOOGLE** (chỉ hiện khi đã cấu hình).
+- Google chưa gắn tài khoản nào → tạo tài khoản mới: tên tài khoản lấy từ phần trước `@` của email (thêm `_2`, `_3` nếu trùng), tên hiển thị và email lấy từ Google. Tài khoản này chưa có mật khẩu; người chơi đặt mật khẩu trong **Cá nhân** nếu muốn đăng nhập bằng tên tài khoản.
+- Tài khoản có sẵn: đăng nhập bằng mật khẩu rồi bấm **LIÊN KẾT GOOGLE** trong **Cá nhân** (admin: **Cấu hình**). Web không tự gộp theo email để tránh chiếm tài khoản.
+- Một tài khoản Google chỉ gắn với một tài khoản BIG CITY. Tài khoản bị khóa không đăng nhập Google được. Email Google chưa xác minh bị từ chối.
+- Bảo mật: OAuth 2.0 Authorization Code + PKCE, `state` dùng một lần và gắn với cookie trình duyệt (chống đăng nhập giả mạo), `id_token` lấy trực tiếp từ máy chủ Google và kiểm tra `iss`, `aud`, `exp`. Liên kết lưu trong `runtime/google/` và hồ sơ tài khoản; sao lưu cùng `runtime/`.
+- Khi sửa giao diện bằng `npm run dev` (cổng 5173), sau khi Google trả về, trình duyệt sẽ ở địa chỉ Java (`BIGCITY_ORIGIN`). Phiên đăng nhập vẫn dùng chung vì cookie không phân biệt cổng.
 
 ## Nạp tiền qua payOS
 

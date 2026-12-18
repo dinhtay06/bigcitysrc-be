@@ -35,6 +35,10 @@ public final class PropertiesStore {
         return records;
     }
 
+    public void delete(String id) throws IOException {
+        Files.deleteIfExists(directory.resolve(id + ".properties"));
+    }
+
     public void save(String id, Properties record) throws IOException {
         Path pending = Files.createTempFile(directory, "record-", ".tmp");
         try {

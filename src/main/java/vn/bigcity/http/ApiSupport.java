@@ -22,6 +22,7 @@ public final class ApiSupport {
     public final PayOSPayments payments;
     public final ContentStore content;
     public final vn.bigcity.game.ServerStatus serverStatus;
+    public final vn.bigcity.auth.GoogleAuth google;
     private final Set<String> origins = new HashSet<>();
 
     /** Đường dẫn vẫn dùng được khi tài khoản đang phải đổi mật khẩu tạm. */
@@ -35,6 +36,7 @@ public final class ApiSupport {
         this.payments = payments;
         this.content = content;
         this.serverStatus = new vn.bigcity.game.ServerStatus(content);
+        this.google = new vn.bigcity.auth.GoogleAuth(config);
         origins.add(config.origin);
         // Khi chạy trên máy, chấp nhận cả localhost và 127.0.0.1 để không bị chặn chỉ vì gõ khác địa chỉ.
         URI uri = URI.create(config.origin);

@@ -64,10 +64,14 @@ public final class Exchange {
     }
 
     public String sessionToken() {
+        return cookie(COOKIE);
+    }
+
+    public String cookie(String name) {
         for (String header : raw.getRequestHeaders().getOrDefault("Cookie", List.of())) {
             for (String field : header.split(";")) {
                 String cookie = field.trim();
-                if (cookie.startsWith(COOKIE + "=")) return cookie.substring(COOKIE.length() + 1);
+                if (cookie.startsWith(name + "=")) return cookie.substring(name.length() + 1);
             }
         }
         return "";
@@ -76,6 +80,18 @@ public final class Exchange {
     public void setSessionCookie(String token, long maxAge, boolean secure) {
         raw.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + token
                 + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + maxAge + (secure ? "; Secure" : ""));
+    }
+
+    public void setCookie(String name, String value, String path, long maxAge, boolean secure) {
+        raw.getResponseHeaders().add("Set-Cookie", name + "=" + value + "; Path=" + path
+                + "; HttpOnly; SameSite=Lax; Max-Age=" + maxAge + (secure ? "; Secure" : ""));
+    }
+
+    /** Chuyển hướng 302 tới một đường dẫn trong site (bắt đầu bằng /) hoặc URL đầy đủ. */
+    public void redirect(String location) throws IOException {
+        raw.getResponseHeaders().set("Location", location);
+        raw.getResponseHeaders().set("Cache-Control", "no-store");
+        raw.sendResponseHeaders(302, -1);
     }
 
     public void json(int status, Object body) throws IOException {

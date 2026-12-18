@@ -30,6 +30,10 @@ public final class AppConfig {
     public final String payosChecksumKey;
     public final String payosBaseUrl;
     public final String gameToken;
+    public final String googleClientId;
+    public final String googleClientSecret;
+    public final String googleAuthUrl;
+    public final String googleTokenUrl;
 
     public AppConfig(String[] args) throws IOException {
         Path workingDirectory = Path.of("").toAbsolutePath();
@@ -57,6 +61,11 @@ public final class AppConfig {
         payosChecksumKey = get("PAYOS_CHECKSUM_KEY", "");
         payosBaseUrl = stripSlash(get("PAYOS_BASE_URL", "https://api-merchant.payos.vn"));
         gameToken = get("BIGCITY_GAME_TOKEN", "");
+        googleClientId = get("GOOGLE_CLIENT_ID", "");
+        googleClientSecret = get("GOOGLE_CLIENT_SECRET", "");
+        // Chỉ đổi hai địa chỉ dưới khi kiểm thử với máy chủ giả lập.
+        googleAuthUrl = get("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth");
+        googleTokenUrl = get("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token");
     }
 
     private String get(String key, String fallback) {

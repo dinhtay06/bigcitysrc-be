@@ -153,13 +153,14 @@ final class AdminRoutes {
             String actor = api.withRole(ex, Role.ADMIN);
             Map<String, String> form = ex.form(4096);
             String username = form.getOrDefault("username", "");
-            String action = Forms.choice(form, "action", "Thao tác", List.of("role", "lock", "unlock", "reset"));
+            String action = Forms.choice(form, "action", "Thao tác", List.of("role", "lock", "unlock", "reset", "remove_avatar"));
             Map<String, Object> result = new LinkedHashMap<>();
             switch (action) {
                 case "role" -> result.putAll(api.accounts.setRole(actor, username, form.getOrDefault("role", "")).toMap());
                 case "lock" -> result.putAll(api.accounts.setLocked(actor, username, true,
                         Forms.text(form, "reason", "Lý do khóa", 3, 200)).toMap());
                 case "unlock" -> result.putAll(api.accounts.setLocked(actor, username, false, "").toMap());
+                case "remove_avatar" -> result.putAll(api.accounts.removeAvatar(username).toMap());
                 default -> {
                     String temporary = api.accounts.resetPassword(actor, username);
                     result.putAll(api.accounts.account(username).toMap());

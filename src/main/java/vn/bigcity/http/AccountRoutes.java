@@ -48,6 +48,25 @@ final class AccountRoutes {
             api.accounts.updateProfile(username, ex.form(4096));
             ex.json(200, overview(api, username));
         });
+        // Ảnh đại diện: trình duyệt đã cắt vuông và nén, gửi nguyên byte ảnh trong body.
+        router.post("/api/account/avatar", ex -> {
+            api.requireOrigin(ex);
+            String username = api.user(ex);
+            ex.json(200, api.accounts.setAvatar(username, ex.body(AccountService.AVATAR_MAX_BYTES)).toMap());
+        });
+        router.post("/api/account/avatar/remove", ex -> {
+            api.requireOrigin(ex);
+            String username = api.user(ex);
+            ex.json(200, api.accounts.removeAvatar(username).toMap());
+        });
+        // Xem ảnh: /api/avatar?u=<tên>&v=<phiên bản>. Phiên bản đổi mỗi lần tải ảnh mới nên cho phép cache lâu.
+        router.get("/api/avatar", ex -> {
+            AccountService.Avatar avatar = api.accounts.avatar(ex.query("u").toLowerCase(java.util.Locale.ROOT));
+            if (avatar == null) throw new vn.bigcity.RequestError(404, "Chưa có ảnh đại diện.");
+            ex.raw().getResponseHeaders().set("Cache-Control", "public, max-age=31536000, immutable");
+            ex.raw().getResponseHeaders().set("Content-Security-Policy", "default-src 'none'; sandbox");
+            ex.send(200, avatar.type(), avatar.bytes());
+        });
         router.post("/api/account/password", ex -> {
             api.requireOrigin(ex);
             String username = api.user(ex);

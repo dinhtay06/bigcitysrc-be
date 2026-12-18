@@ -41,6 +41,9 @@ Mọi đường dẫn `/api/admin/*` và `/api/staff/*` đi qua một lớp ki�
 | GET | `/api/auth/google/start?mode=login\|link` | Công khai / Cư dân | Chuyển sang Google |
 | GET | `/api/auth/google/callback` | Google | Đăng nhập, tạo tài khoản hoặc liên kết; trả về `#/portal?google=<kết quả>` |
 | POST | `/api/account/google/unlink` | Cư dân | Hủy liên kết (cần đã có mật khẩu) |
+| POST | `/api/account/avatar` | Cư dân | Tải ảnh đại diện: body là byte ảnh JPG/PNG/WebP (≤ 400 KB). Giao diện tự cắt vuông 256×256 và nén trước khi gửi |
+| POST | `/api/account/avatar/remove` | Cư dân | Xóa ảnh đại diện. Quản trị xóa ảnh người khác bằng `/api/admin/accounts` với `action=remove_avatar` |
+| GET | `/api/avatar?u=<tên>&v=<phiên bản>` | Công khai | Ảnh đại diện (lưu ở `runtime/avatars/`; định dạng kiểm tra theo byte đầu tệp) |
 | POST | `/api/account/password` | Cư dân | `current`, `password`. Đăng xuất các phiên khác |
 | GET | `/api/resident/dashboard` | Cư dân | Dữ liệu trang Tổng quan: tài khoản, hồ sơ, ví + 3 giao dịch gần nhất, ticket, thông báo, 3 bản tin, link launcher/Discord/địa chỉ máy chủ |
 | POST | `/api/resident/notifications/seen` | Cư dân | Đánh dấu đã xem thông báo (lưu `notificationsSeenAt` trong hồ sơ) |

@@ -41,6 +41,10 @@ public final class AccountService {
     private final PropertiesStore profiles;
     /** google/<sub>.properties → username: tra tài khoản theo mã Google. */
     private final PropertiesStore googleIndex;
+    /** avatars/<tên>.img: ảnh đại diện đã kiểm tra định dạng. */
+    private final Path avatars;
+    public static final int AVATAR_MAX_BYTES = 400 * 1024;
+    public record Avatar(byte[] bytes, String type) {}
     private final Path sessionFile;
     private final List<String> superAdmins;
     private final SecureRandom random = new SecureRandom();
@@ -56,7 +60,7 @@ public final class AccountService {
     public record Account(String username, Role role, boolean superAdmin, boolean locked, String lockReason,
                           String displayName, String email, String discord, String gameId,
                           String createdAt, String passwordChangedAt, boolean mustChangePassword,
-                          String notificationsSeenAt, String googleEmail, boolean passwordless) {
+                          String notificationsSeenAt, String googleEmail, boolean passwordless, String avatarUrl) {
         public Map<String, Object> toMap() {
             Map<String, Object> map = new java.util.LinkedHashMap<>();
             map.put("username", username);
@@ -78,6 +82,7 @@ public final class AccountService {
             map.put("notificationsSeenAt", notificationsSeenAt);
             map.put("googleEmail", googleEmail);
             map.put("passwordless", passwordless);
+            map.put("avatarUrl", avatarUrl);
             return map;
         }
     }
@@ -86,6 +91,7 @@ public final class AccountService {
         this.accounts = Files.createDirectories(runtime.resolve("accounts"));
         this.profiles = new PropertiesStore(runtime.resolve("profiles"));
         this.googleIndex = new PropertiesStore(runtime.resolve("google"));
+        this.avatars = Files.createDirectories(runtime.resolve("avatars"));
         this.sessionFile = runtime.resolve("sessions.properties");
         this.superAdmins = List.copyOf(superAdmins);
         loadSessions();
@@ -140,6 +146,57 @@ public final class AccountService {
         sessions.put(hashToken(token), new Session(username, now() + SESSION_SECONDS));
         saveSessions();
         return new Login(username, token);
+    }
+
+    // ---------- Ảnh đại diện ----------
+
+    /** Nhận diện ảnh theo vài byte đầu, không tin Content-Type trình duyệt gửi. */
+    public static String imageType(byte[] data) {
+        if (data.length > 3 && (data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8 && (data[2] & 0xFF) == 0xFF) return "image/jpeg";
+        if (data.length > 8 && (data[0] & 0xFF) == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') return "image/png";
+        if (data.length > 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+                && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') return "image/webp";
+        return null;
+    }
+
+    public synchronized Account setAvatar(String username, byte[] data) throws IOException {
+        account(username);
+        if (data.length == 0) throw new RequestError(400, "Chưa có ảnh.");
+        if (data.length > AVATAR_MAX_BYTES) throw new RequestError(413, "Ảnh quá lớn (tối đa 400 KB sau khi nén).");
+        String type = imageType(data);
+        if (type == null) throw new RequestError(415, "Chỉ nhận ảnh JPG, PNG hoặc WebP.");
+        Path pending = Files.createTempFile(avatars, "avatar-", ".tmp");
+        try {
+            Files.write(pending, data);
+            Files.move(pending, avatars.resolve(username + ".img"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(pending);
+        }
+        Properties profile = profileOf(username);
+        profile.setProperty("avatarType", type);
+        profile.setProperty("avatarVersion", Long.toString(System.currentTimeMillis(), 36));
+        profiles.save(username, profile);
+        return account(username);
+    }
+
+    public synchronized Account removeAvatar(String username) throws IOException {
+        account(username);
+        Files.deleteIfExists(avatars.resolve(username + ".img"));
+        Properties profile = profileOf(username);
+        profile.remove("avatarType");
+        profile.remove("avatarVersion");
+        profiles.save(username, profile);
+        return account(username);
+    }
+
+    public Avatar avatar(String username) throws IOException {
+        if (!exists(username)) return null;
+        Properties profile = profiles.read(username);
+        Path file = avatars.resolve(username + ".img");
+        if (profile == null || !profile.containsKey("avatarType") || !Files.isRegularFile(file)) return null;
+        byte[] data = Files.readAllBytes(file);
+        String type = imageType(data);
+        return type == null ? null : new Avatar(data, type);
     }
 
     // ---------- Google ----------
@@ -245,7 +302,8 @@ public final class AccountService {
                 profile.getProperty("discord", ""), profile.getProperty("gameId", ""), created,
                 profile.getProperty("passwordChangedAt", ""), "true".equals(profile.getProperty("mustChangePassword")),
                 profile.getProperty("notificationsSeenAt", ""), profile.getProperty("googleEmail", ""),
-                "true".equals(profile.getProperty("passwordless")));
+                "true".equals(profile.getProperty("passwordless")),
+                profile.containsKey("avatarVersion") ? "api/avatar?u=" + username + "&v=" + profile.getProperty("avatarVersion") : "");
     }
 
     private synchronized String persistCreatedAt(String username) throws IOException {
